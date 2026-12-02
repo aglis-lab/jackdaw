@@ -17,7 +17,7 @@ use jackdaw_api_internal::keymap::PresetInput;
 
 use crate::camera_settings::CameraPreferences;
 use crate::core_extension::CoreExtensionInputContext;
-use crate::selection::{Selected, Selection};
+use crate::selection::Selection;
 use crate::viewport::{ActiveViewport, MainViewportCamera, ViewportGrid};
 
 pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
@@ -361,12 +361,43 @@ fn resolve_frame_camera(
     iter.next().is_none().then_some(first)
 }
 
+/// The 3D viewport camera the pointer was last over.
+///
+/// Framing from the outliner has no hovered viewport, and with several
+/// viewports open [`resolve_frame_camera`] cannot pick one. The viewport the
+/// user last worked in is the one they expect to move.
+#[derive(Resource, Default)]
+pub(crate) struct LastActiveViewportCamera(Option<Entity>);
+
+pub(crate) fn track_last_active_camera(
+    active: Res<ActiveViewport>,
+    mut last: ResMut<LastActiveViewportCamera>,
+) {
+    if let Some(camera) = active.camera
+        && last.0 != Some(camera)
+    {
+        last.0 = Some(camera);
+    }
+}
+
+/// As [`resolve_frame_camera`], falling back to the viewport last hovered
+/// when several are open and none is under the pointer.
+fn resolve_frame_camera_or_last(
+    active: &ActiveViewport,
+    cameras: &Query<Entity, With<MainViewportCamera>>,
+    last: &LastActiveViewportCamera,
+) -> Option<Entity> {
+    resolve_frame_camera(active, cameras).or_else(|| last.0.filter(|&camera| cameras.contains(camera)))
+}
+
 fn frame_selected_available(
     active: Res<ActiveViewport>,
     cameras: Query<Entity, With<MainViewportCamera>>,
+    last: Res<LastActiveViewportCamera>,
     selection: Res<Selection>,
 ) -> bool {
-    selection.primary().is_some() && resolve_frame_camera(&active, &cameras).is_some()
+    selection.primary().is_some()
+        && resolve_frame_camera_or_last(&active, &cameras, &last).is_some()
 }
 
 /// Framing the world needs a camera to frame it in, and needs the 3D viewport
@@ -540,26 +571,37 @@ pub(crate) fn view_toggle_persp_ortho(
 /// Center the active viewport's camera on the primary selection,
 /// keeping its current orientation but pulling back to a sensible
 /// distance.
+///
+/// # Parameters
+/// - `entity` (`Entity`): what to frame. Defaults to the primary selection.
+/// - `seconds` (`f64`): how long the camera takes to get there. Defaults to
+///   zero, which arrives immediately.
 #[operator(
     id = "view.frame_selected",
     label = "Frame Selected",
     description = "Center the active viewport on the selection.",
     is_available = frame_selected_available,
+    params(
+        entity(Entity, doc = "Entity to frame; the primary selection when omitted."),
+        seconds(f64, doc = "Seconds the move takes; zero arrives at once.")
+    )
 )]
 pub(crate) fn view_frame_selected(
-    _: In<OperatorParameters>,
+    params: In<OperatorParameters>,
     active: Res<ActiveViewport>,
+    last_camera: Res<LastActiveViewportCamera>,
     selection: Res<Selection>,
-    selected_transforms: Query<&GlobalTransform, With<Selected>>,
+    transforms: Query<&GlobalTransform>,
     children: Query<&Children>,
     bounded: Query<(&GlobalTransform, &Aabb), Without<crate::ViewDependentBounds>>,
     camera_entities: Query<Entity, With<MainViewportCamera>>,
     mut cameras: Query<&mut Transform, With<MainViewportCamera>>,
     mut commands: Commands,
 ) -> Option<OperatorResult> {
-    let camera_entity = resolve_frame_camera(&active, &camera_entities)?;
-    let primary = selection.primary()?;
-    let global_tf = selected_transforms.get(primary).ok()?;
+    let camera_entity = resolve_frame_camera_or_last(&active, &camera_entities, &last_camera)?;
+    let primary = params.as_entity("entity").or_else(|| selection.primary())?;
+    let global_tf = transforms.get(primary).ok()?;
+    let seconds = params.as_float("seconds").unwrap_or(0.0) as f32;
     let mut transform = cameras.get_mut(camera_entity).ok()?;
 
     // The room the selection occupies when the renderer has bounds for it; otherwise its
@@ -578,10 +620,79 @@ pub(crate) fn view_frame_selected(
         }
     };
     let forward = transform.forward().as_vec3();
-    transform.translation = target - forward * dist;
-    *transform = transform.looking_at(target, Vec3::Y);
+    let mut arrival = *transform;
+    arrival.translation = target - forward * dist;
+    arrival = arrival.looking_at(target, Vec3::Y);
     commands.entity(camera_entity).insert(ViewportFocus(target));
+    if seconds > 0.0 {
+        commands.insert_resource(FrameInFlight {
+            camera: camera_entity,
+            from: *transform,
+            to: arrival,
+            elapsed: 0.0,
+            seconds,
+        });
+    } else {
+        commands.remove_resource::<FrameInFlight>();
+        *transform = arrival;
+    }
     Some(OperatorResult::Finished)
+}
+
+/// How long a double click takes to bring the camera to what it framed.
+pub(crate) const DOUBLE_CLICK_FRAME_SECS: f64 = 0.25;
+
+/// Select-and-frame for a double click on `entity`, in the outliner or the
+/// viewport. Queued as an operator call so the selection it follows has been
+/// applied by the time it runs.
+pub(crate) fn frame_on_double_click(commands: &mut Commands, entity: Entity) {
+    commands
+        .operator(ViewFrameSelectedOp::ID)
+        .param("entity", entity)
+        .param("seconds", DOUBLE_CLICK_FRAME_SECS)
+        .call();
+}
+
+/// A framing move under way: where the camera started, where it is going and
+/// how far along it is.
+#[derive(Resource)]
+pub(crate) struct FrameInFlight {
+    camera: Entity,
+    from: Transform,
+    to: Transform,
+    elapsed: f32,
+    seconds: f32,
+}
+
+/// Carry a framing move one frame further, easing in and out.
+pub(crate) fn drive_frame(
+    flight: Option<ResMut<FrameInFlight>>,
+    nav: Option<Res<jackdaw_camera::CameraNavInput>>,
+    time: Res<Time<Real>>,
+    mut cameras: Query<&mut Transform>,
+    mut commands: Commands,
+) {
+    let Some(mut flight) = flight else {
+        return;
+    };
+    let Ok(mut transform) = cameras.get_mut(flight.camera) else {
+        commands.remove_resource::<FrameInFlight>();
+        return;
+    };
+    // The user taking the camera wins over a move they did not finish watching.
+    if nav.is_some_and(|nav| nav.fly_active || nav.zoom_ticks != 0.0) {
+        commands.remove_resource::<FrameInFlight>();
+        return;
+    }
+    flight.elapsed += time.delta_secs();
+    let t = (flight.elapsed / flight.seconds).clamp(0.0, 1.0);
+    let eased = t * t * (3.0 - 2.0 * t);
+    transform.translation = flight.from.translation.lerp(flight.to.translation, eased);
+    transform.rotation = flight.from.rotation.slerp(flight.to.rotation, eased);
+    if t >= 1.0 {
+        *transform = flight.to;
+        commands.remove_resource::<FrameInFlight>();
+    }
 }
 
 /// The point an orbit turns around. A camera transform does not carry one, so

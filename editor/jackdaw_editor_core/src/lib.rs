@@ -549,6 +549,11 @@ impl Plugin for EditorCorePlugin {
         .add_plugins(render_diagnostics::plugin)
         .add_plugins(perf_probe::plugin)
         .add_systems(Update, view_ops::drive_dolly)
+        .init_resource::<view_ops::LastActiveViewportCamera>()
+        .add_systems(
+            Update,
+            (view_ops::track_last_active_camera, view_ops::drive_frame),
+        )
         .add_systems(Last, view_ops::track_pointer_focus)
         .add_plugins(operator_tooltip::OperatorTooltipPlugin)
         .add_plugins(jackdaw_node_graph::NodeGraphPlugin)

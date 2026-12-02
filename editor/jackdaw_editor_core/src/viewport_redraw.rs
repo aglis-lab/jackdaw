@@ -110,6 +110,7 @@ pub(crate) struct Busy<'w, 's> {
     modal: Query<'w, 's, (), With<ActiveModalOperator>>,
     progress: Option<Res<'w, crate::progress::EditorProgress>>,
     dolly: Option<Res<'w, crate::view_ops::DollyInFlight>>,
+    framing: Option<Res<'w, crate::view_ops::FrameInFlight>>,
     moved: Query<
         'w,
         's,
@@ -135,6 +136,7 @@ impl Busy<'_, '_> {
                 .as_ref()
                 .is_some_and(|progress| progress.current().is_some())
             || self.dolly.is_some()
+            || self.framing.is_some()
             || self.saves.as_ref().is_some_and(|saves| !saves.idle())
             || !self.moved.is_empty()
             || !self.spawned.is_empty()

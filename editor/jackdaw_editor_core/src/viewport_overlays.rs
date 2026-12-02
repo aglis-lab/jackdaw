@@ -12,6 +12,9 @@ use bevy::prelude::*;
 use bevy::ui::widget::ViewportNode;
 use jackdaw_feathers::tokens;
 
+mod shapes;
+use shapes::Pen;
+
 #[derive(Component)]
 struct AxisLabel;
 
@@ -68,7 +71,15 @@ impl Plugin for ViewportOverlaysPlugin {
             .add_systems(
                 PostUpdate,
                 draw_coordinate_indicator.in_set(JackdawDrawSystems),
-            )
+            );
+        #[cfg(feature = "multiplayer")]
+        app.add_systems(
+            PostUpdate,
+            draw_spawn_point_marker
+                .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .run_if(in_state(crate::AppState::Editor)),
+        );
+        app
             .add_systems(Update, (show_or_hide_grids, show_or_hide_icons));
     }
 }
@@ -469,6 +480,17 @@ fn marker_scale(
     }
 }
 
+/// The rotation that turns a flat marker to face the viewport camera, or
+/// none when there is no camera to face.
+fn marker_facing(
+    camera_query: &Query<(&GlobalTransform, &Projection), With<MainViewportCamera>>,
+) -> Quat {
+    camera_query
+        .iter()
+        .next()
+        .map_or(Quat::IDENTITY, |(cam_tf, _)| cam_tf.rotation())
+}
+
 /// Bright bounding-box color when selected, dim marker color otherwise.
 fn marker_color(is_selected: bool) -> Color {
     if is_selected {
@@ -513,7 +535,8 @@ fn draw_point_light_gizmo(
         let pos = tf.translation();
         // Always-on constant-size marker so the light is findable.
         let scale = marker_scale(&camera_query, pos);
-        gizmos.sphere(Isometry3d::from_translation(pos), scale * 0.15, color);
+        let facing = marker_facing(&camera_query);
+        shapes::bulb(&mut Pen::new(&mut gizmos, pos, facing, scale, color));
 
         // Full range extent only when selected or the override is on.
         if !(selected || settings.show_bounding_boxes) {
@@ -554,9 +577,10 @@ fn draw_spot_light_gizmo(
         }
         let color = marker_color(selected);
         let pos = tf.translation();
-        // Always-on constant-size marker so the light is findable.
+        // Always-on constant-size marker so the light is findable: a lamp
+        // housing aimed the way the light points.
         let scale = marker_scale(&camera_query, pos);
-        gizmos.sphere(Isometry3d::from_translation(pos), scale * 0.15, color);
+        shapes::spot_lamp(&mut Pen::new(&mut gizmos, pos, tf.rotation(), scale, color));
 
         // Full cone extent only when selected or the override is on.
         if !(selected || settings.show_bounding_boxes) {
@@ -601,10 +625,11 @@ fn draw_dir_light_gizmo(
         let color = marker_color(selected);
         let pos = tf.translation();
         let dir = tf.forward().as_vec3();
-        // Always-on constant-size marker: a small sphere plus a short
-        // forward arrow so the light's direction reads.
+        // Always-on constant-size marker: a sun plus a short forward
+        // arrow so the light's direction reads.
         let scale = marker_scale(&camera_query, pos);
-        gizmos.sphere(Isometry3d::from_translation(pos), scale * 0.15, color);
+        let facing = marker_facing(&camera_query);
+        shapes::sun(&mut Pen::new(&mut gizmos, pos, facing, scale, color));
         gizmos.arrow(pos, pos + dir * (scale * 0.6), color);
 
         // Full direction arrow only when selected or the override is on.
@@ -647,29 +672,49 @@ fn draw_camera_gizmo(
         }
         let color = marker_color(selected);
         let pos = tf.translation();
-        // Always-on constant-size marker: a small body cube oriented
-        // with the camera so it is findable.
+        // Always-on constant-size marker: a film camera pointing the way
+        // the camera looks.
         let scale = marker_scale(&camera_query, pos);
-        let body = Transform {
-            translation: pos,
-            rotation: tf.rotation(),
-            scale: Vec3::splat(scale * 0.18 * 2.0),
-        };
-        gizmos.cube(body, color);
+        shapes::camera(&mut Pen::new(&mut gizmos, pos, tf.rotation(), scale, color));
 
         // Full frustum only when selected or the override is on.
         if !(selected || settings.show_bounding_boxes) {
             continue;
         }
-        let Projection::Perspective(proj) = projection else {
-            continue;
-        };
         let depth = 2.0;
-        let half_v = depth * (proj.fov / 2.0).tan();
-        let half_h = half_v * proj.aspect_ratio;
         let fwd = tf.forward().as_vec3();
         let right = tf.right().as_vec3();
         let up = tf.up().as_vec3();
+        let (half_h, half_v) = match projection {
+            Projection::Perspective(proj) => {
+                let half_v = depth * (proj.fov / 2.0).tan();
+                (half_v * proj.aspect_ratio, half_v)
+            }
+            // An orthographic view is a box: the same rectangle near and far.
+            Projection::Orthographic(proj) => {
+                let half = proj.area.half_size();
+                if half.x <= 0.0 || half.y <= 0.0 {
+                    continue;
+                }
+                let near = [
+                    pos + right * half.x + up * half.y,
+                    pos - right * half.x + up * half.y,
+                    pos - right * half.x - up * half.y,
+                    pos + right * half.x - up * half.y,
+                ];
+                for i in 0..4 {
+                    gizmos.line(near[i], near[(i + 1) % 4], color);
+                    gizmos.line(near[i], near[i] + fwd * depth, color);
+                    gizmos.line(
+                        near[i] + fwd * depth,
+                        near[(i + 1) % 4] + fwd * depth,
+                        color,
+                    );
+                }
+                continue;
+            }
+            Projection::Custom(_) => continue,
+        };
         let far_center = pos + fwd * depth;
         let corners = [
             far_center + right * half_h + up * half_v,
@@ -689,11 +734,12 @@ fn draw_camera_gizmo(
 }
 
 /// Gizmo marker for entities tagged with
-/// [`crate::entity_ops::EmptyEntity`]: small wireframe cube at the
-/// origin so the entity is findable and selectable. Skipped once the
-/// entity has any descendant `Mesh3d`.
+/// [`crate::entity_ops::EmptyEntity`]: three crossed axes at the origin,
+/// turned with the entity, so it is findable and its orientation reads.
+/// Skipped once the entity has any descendant `Mesh3d`.
 fn draw_empty_entity_marker(
     mut gizmos: Gizmos<EntityGizmoGroup>,
+    camera_query: Query<(&GlobalTransform, &Projection), With<MainViewportCamera>>,
     query: Query<
         (
             Entity,
@@ -706,9 +752,6 @@ fn draw_empty_entity_marker(
     children_query: Query<&Children>,
     mesh_query: Query<(), With<Mesh3d>>,
 ) {
-    // Fixed 0.5-unit cube so the marker is visible at any camera
-    // distance. Not the world AABB: nothing to compute one from.
-    const SIZE: f32 = 0.5;
     for (entity, tf, inherited_vis, selected) in &query {
         if !inherited_vis.get() {
             continue;
@@ -722,16 +765,14 @@ fn draw_empty_entity_marker(
         }
         let color = marker_color(selected);
         let pos = tf.translation();
-        gizmos.cube(
-            Transform::from_translation(pos).with_scale(Vec3::splat(SIZE)),
-            color,
-        );
+        let scale = marker_scale(&camera_query, pos);
+        shapes::axes(&mut Pen::new(&mut gizmos, pos, tf.rotation(), scale, color));
     }
 }
 
 /// Always-on constant-size marker for entities tagged with
 /// [`SceneAnimationPlayer`](crate::entity_ops::SceneAnimationPlayer):
-/// a small wireframe octahedron. These entities have no spatial
+/// a play button on a film frame. These entities have no spatial
 /// extent, so the marker is the only on-screen cue.
 fn draw_animation_player_marker(
     mut gizmos: Gizmos<EntityGizmoGroup>,
@@ -748,30 +789,14 @@ fn draw_animation_player_marker(
         let pos = tf.translation();
         let color = marker_color(selected);
         let scale = marker_scale(&camera_query, pos);
-        let r = scale * 0.18;
-        let px = pos + Vec3::X * r;
-        let nx = pos - Vec3::X * r;
-        let py = pos + Vec3::Y * r;
-        let ny = pos - Vec3::Y * r;
-        let pz = pos + Vec3::Z * r;
-        let nz = pos - Vec3::Z * r;
-        // Top apex (py) and bottom apex (ny) each connect to the four
-        // equatorial points, forming the eight edges of the
-        // octahedron's two pyramids, plus the four equatorial edges.
-        for &equator in &[px, pz, nx, nz] {
-            gizmos.line(py, equator, color);
-            gizmos.line(ny, equator, color);
-        }
-        gizmos.line(px, pz, color);
-        gizmos.line(pz, nx, color);
-        gizmos.line(nx, nz, color);
-        gizmos.line(nz, px, color);
+        let facing = marker_facing(&camera_query);
+        shapes::play(&mut Pen::new(&mut gizmos, pos, facing, scale, color));
     }
 }
 
 /// Always-on constant-size marker for entities tagged with
-/// [`SceneAudioSource`](crate::entity_ops::SceneAudioSource): a small
-/// wireframe cube. These entities have no spatial extent, so the
+/// [`SceneAudioSource`](crate::entity_ops::SceneAudioSource): a
+/// loudspeaker. These entities have no spatial extent, so the
 /// marker is the only on-screen cue.
 fn draw_audio_source_marker(
     mut gizmos: Gizmos<EntityGizmoGroup>,
@@ -788,10 +813,33 @@ fn draw_audio_source_marker(
         let pos = tf.translation();
         let color = marker_color(selected);
         let scale = marker_scale(&camera_query, pos);
-        gizmos.cube(
-            Transform::from_translation(pos).with_scale(Vec3::splat(scale * 0.18)),
-            color,
-        );
+        let facing = marker_facing(&camera_query);
+        shapes::speaker(&mut Pen::new(&mut gizmos, pos, facing, scale, color));
+    }
+}
+
+/// Always-on constant-size marker for multiplayer spawn points: a map pin
+/// with an arrow for the way a player faces on arrival.
+#[cfg(feature = "multiplayer")]
+fn draw_spawn_point_marker(
+    mut gizmos: Gizmos<EntityGizmoGroup>,
+    camera_query: Query<(&GlobalTransform, &Projection), With<MainViewportCamera>>,
+    query: Query<
+        (&GlobalTransform, &InheritedVisibility, Has<Selected>),
+        (
+            With<jackdaw_multiplayer::SpawnPoint>,
+            Without<crate::EditorEntity>,
+        ),
+    >,
+) {
+    for (tf, inherited_vis, selected) in &query {
+        if !inherited_vis.get() {
+            continue;
+        }
+        let pos = tf.translation();
+        let color = marker_color(selected);
+        let scale = marker_scale(&camera_query, pos);
+        shapes::spawn_pin(&mut Pen::new(&mut gizmos, pos, tf.rotation(), scale, color));
     }
 }
 
@@ -842,10 +890,8 @@ fn draw_fog_volume_gizmo(
         let color = marker_color(selected);
         let pos = global.translation();
         let scale = marker_scale(&camera_query, pos);
-        gizmos.cube(
-            Transform::from_translation(pos).with_scale(Vec3::splat(scale * 0.18)),
-            color,
-        );
+        let facing = marker_facing(&camera_query);
+        shapes::cloud(&mut Pen::new(&mut gizmos, pos, facing, scale, color));
 
         // Actual volume extent only when selected or the override is on.
         if !(selected || settings.show_bounding_boxes) {
@@ -885,9 +931,10 @@ fn draw_reflection_probe_gizmo(
         let color = marker_color(selected);
         let pos = global.translation();
         let scale = marker_scale(&camera_query, pos);
-        gizmos.cube(
-            Transform::from_translation(pos).with_scale(Vec3::splat(scale * 0.18)),
-            color,
+        let facing = marker_facing(&camera_query);
+        shapes::mirror_ball(
+            &mut Pen::new(&mut gizmos, pos, facing, scale, color),
+            facing.inverse(),
         );
 
         // Influence region only when selected or the override is on.

@@ -100,19 +100,30 @@ pub fn register_library_types(
     }
 }
 
-/// Keeps `libloading::Library` handles alive for the lifetime of the
-/// `App`. The resource is inserted by [`DylibLoaderPlugin::build`]
-/// and never drained; dropping a `Library` while systems still
-/// reference its code is UB.
+/// Keeps `libloading::Library` handles for the lifetime of the process.
+/// The resource is inserted by [`DylibLoaderPlugin::build`] and never
+/// drained.
+///
+/// The handles are `ManuallyDrop` so that dropping this resource never
+/// `dlclose`s a library. Bevy drops resources partway through
+/// `World::clear_all` at exit, while component drop functions, required
+/// component constructors and systems that live in an extension are still
+/// registered in the `World`; unloading there makes the rest of the
+/// teardown jump into unmapped code.
 #[derive(Resource, Default)]
 pub struct LoadedDylibs {
-    libs: Vec<libloading::Library>,
+    libs: Vec<std::mem::ManuallyDrop<libloading::Library>>,
 }
 
 #[derive(Resource, Default)]
 struct PendingActivationGuards(Vec<quarantine::QuarantineGuard>);
 
 impl LoadedDylibs {
+    /// Keep `lib` mapped until the process exits.
+    fn retain(&mut self, lib: libloading::Library) {
+        self.libs.push(std::mem::ManuallyDrop::new(lib));
+    }
+
     pub fn len(&self) -> usize {
         self.libs.len()
     }
@@ -406,7 +417,7 @@ fn open_and_construct(
     let ctor: ExtensionCtor = match unsafe { lib.get::<ExtensionCtor>(EXTENSION_CTOR_SYMBOL) } {
         Ok(sym) => *sym,
         Err(_) => {
-            world.resource_mut::<LoadedDylibs>().libs.push(lib);
+            world.resource_mut::<LoadedDylibs>().retain(lib);
             return Err(LoadError::NoExtensionEntry);
         }
     };
@@ -414,7 +425,7 @@ fn open_and_construct(
     if let Some(registry) = world.get_resource::<AppTypeRegistry>().cloned() {
         register_library_types(&lib, path, &mut registry.write());
     }
-    world.resource_mut::<LoadedDylibs>().libs.push(lib);
+    world.resource_mut::<LoadedDylibs>().retain(lib);
 
     #[expect(
         clippy::disallowed_methods,
@@ -470,8 +481,7 @@ pub fn probe(path: &Path) -> Result<String, LoadError> {
     let id = extension.id();
     drop(extension);
     // The library stays mapped for the rest of the process: code it handed
-    // out may still be referenced.
-    std::mem::forget(world.remove_resource::<LoadedDylibs>());
+    // out may still be referenced. `LoadedDylibs` never unloads on drop.
     Ok(id)
 }
 

@@ -32,6 +32,7 @@ use jackdaw_feathers::tokens;
 pub(crate) const WORLD_ENTITY_ICONS: &[(&str, Icon)] = &[
     ("jackdaw_scene_types::types::Brush", Icon::Cuboid),
     ("jackdaw_scene_types::types::Terrain", Icon::Mountain),
+    ("jackdaw_scene_types::types::RawHeightmap", Icon::Mountain),
     // Ahead of the `Mesh3d` rule: an instance carries no mesh of its own.
     ("jackdaw_scene_types::types::GltfSource", Icon::Boxes),
     (

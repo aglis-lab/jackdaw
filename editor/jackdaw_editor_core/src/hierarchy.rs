@@ -1588,6 +1588,10 @@ fn on_tree_row_clicked(
             selection.select_single(&mut commands, selected_entity);
         }
         anchor.0 = Some(selected_entity);
+        // A double click on any other row brings the viewport to it.
+        if doubled {
+            crate::view_ops::frame_on_double_click(&mut commands, selected_entity);
+        }
     }
 
     let content_entity = event.entity;

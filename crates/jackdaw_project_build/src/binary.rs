@@ -88,8 +88,78 @@ fn apply_load(command: &mut Command, load: BuildLoad) {
 
 /// Where the editor builds a project's game binary, which is never the
 /// project's own `target/`.
+///
+/// Set `JACKDAW_TARGET_DIR` (in the environment or in the project's `.env`) to
+/// put it elsewhere, for instance `target` to share the project's own build
+/// directory, or a path shared between projects so Bevy compiles once. A
+/// relative value is taken from the project root. The process environment
+/// wins over `.env`.
 pub fn game_target_dir(jackdaw_dir: &Path) -> PathBuf {
-    jackdaw_dir.join("target/game")
+    let project_root = jackdaw_dir.parent().unwrap_or(jackdaw_dir);
+    match target_dir_override(project_root) {
+        Some(dir) => {
+            let dir = expand_home(&dir);
+            if dir.is_absolute() {
+                dir
+            } else {
+                project_root.join(dir)
+            }
+        }
+        None => jackdaw_dir.join("target/game"),
+    }
+}
+
+/// Name of the variable that overrides [`game_target_dir`].
+pub const TARGET_DIR_ENV: &str = "JACKDAW_TARGET_DIR";
+
+fn target_dir_override(project_root: &Path) -> Option<String> {
+    let from_env = std::env::var(TARGET_DIR_ENV).ok();
+    from_env
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            let text = std::fs::read_to_string(project_root.join(".env")).ok()?;
+            parse_dotenv_var(&text, TARGET_DIR_ENV)
+        })
+}
+
+/// The value of `key` in dotenv-style `text`: `KEY=value`, optional `export `
+/// prefix, optional single or double quotes, `#` comments. The last
+/// assignment wins. Empty values count as unset.
+fn parse_dotenv_var(text: &str, key: &str) -> Option<String> {
+    let mut found = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if name.trim() != key {
+            continue;
+        }
+        let value = value.trim();
+        let value = if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+            value[1..]
+                .split_once(quote)
+                .map_or(&value[1..], |(inside, _)| inside)
+        } else {
+            value.split(" #").next().unwrap_or(value).trim()
+        };
+        found = (!value.is_empty()).then(|| value.to_string());
+    }
+    found
+}
+
+/// Expands a leading `~` to the home directory.
+fn expand_home(value: &str) -> PathBuf {
+    if let Some(rest) = value.strip_prefix("~/").or((value == "~").then_some(""))
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        return Path::new(&home).join(rest);
+    }
+    PathBuf::from(value)
 }
 
 /// Build a project's game binary and extract its type schema.
@@ -702,6 +772,20 @@ fn no_binary_message(spec: &ShimSpec) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dotenv_target_dir_is_parsed() {
+        let text = "# c\nFOO=1\nexport JACKDAW_TARGET_DIR=\"/shared/target\"\n";
+        assert_eq!(
+            parse_dotenv_var(text, "JACKDAW_TARGET_DIR").as_deref(),
+            Some("/shared/target")
+        );
+        assert_eq!(parse_dotenv_var("JACKDAW_TARGET_DIR=\n", "JACKDAW_TARGET_DIR"), None);
+        assert_eq!(
+            parse_dotenv_var("JACKDAW_TARGET_DIR=target # x", "JACKDAW_TARGET_DIR").as_deref(),
+            Some("target")
+        );
+    }
 
     #[test]
     fn the_editor_builds_the_game_away_from_the_one_a_developer_builds() {

@@ -160,6 +160,15 @@ pub fn cursor_dragged_past_threshold(start: Vec2, current: Vec2) -> bool {
     current.distance_squared(start) >= BOX_SELECT_DRAG_THRESHOLD * BOX_SELECT_DRAG_THRESHOLD
 }
 
+/// What [`handle_viewport_click`] remembers between presses.
+#[derive(Default)]
+pub(crate) struct ClickMemory {
+    /// One-frame memory of `draw_state.active`.
+    was_drawing: bool,
+    /// The entity the last press selected and when, for double clicks.
+    last_click: Option<(Entity, f64)>,
+}
+
 pub(crate) fn handle_viewport_click(
     pointer: crate::modal_inputs::PointerInputs,
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -179,11 +188,12 @@ pub(crate) fn handle_viewport_click(
     // the state inline before this system runs, so the same mouse-press
     // would otherwise fall through to `selection.clear()` and strip
     // `Selected` from the just-spawned brush.
-    mut was_drawing: Local<bool>,
+    mut memory: Local<ClickMemory>,
+    time: Res<Time<Real>>,
 ) {
     let drawing_now = guards.draw_state.active.is_some();
-    let just_finished_draw = *was_drawing && !drawing_now;
-    *was_drawing = drawing_now;
+    let just_finished_draw = memory.was_drawing && !drawing_now;
+    memory.was_drawing = drawing_now;
 
     if !pointer.pointer_primary_just_pressed()
         || guards.is_any_interaction_active()
@@ -297,12 +307,26 @@ pub(crate) fn handle_viewport_click(
         }
     }
 
+    // A second click on the same entity inside the window is a double click.
+    // Consuming it resets the pair, so a third click starts a new one.
+    let now = time.elapsed_secs_f64();
+    let doubled = matches!((memory.last_click, best_entity), (Some((last, at)), Some(entity))
+        if last == entity && now - at < crate::hierarchy::DOUBLE_CLICK_SECS);
+    memory.last_click = best_entity
+        .filter(|_| !doubled)
+        .map(|entity| (entity, now));
+
     if let Some(entity) = best_entity {
         let ctrl = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
         if ctrl {
             selection.toggle(&mut commands, entity);
-        } else if !selection.is_only(entity) {
-            selection.select_single(&mut commands, entity);
+        } else {
+            if !selection.is_only(entity) {
+                selection.select_single(&mut commands, entity);
+            }
+            if doubled {
+                crate::view_ops::frame_on_double_click(&mut commands, entity);
+            }
         }
     } else {
         let ctrl = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);

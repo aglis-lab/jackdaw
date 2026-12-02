@@ -318,6 +318,26 @@ impl Drop for PieSession {
     }
 }
 
+/// Take the running games down as soon as the editor decides to exit.
+///
+/// [`PieSession`]'s `Drop` does the same, but it is `NonSend` data, which
+/// Bevy drops only after every entity and resource. A fault earlier in that
+/// teardown would skip it and leave the games running.
+fn kill_games_on_exit(
+    mut exits: bevy::ecs::message::MessageReader<bevy::app::AppExit>,
+    session: Option<NonSendMut<PieSession>>,
+) {
+    if exits.read().next().is_none() {
+        return;
+    }
+    let Some(mut session) = session else {
+        return;
+    };
+    for (_key, mut stage) in session.children.drain() {
+        stage.kill_and_reap();
+    }
+}
+
 impl PieSession {
     /// How many scene answers are being written on a worker.
     pub(crate) fn answers_being_written(&self) -> usize {
@@ -478,6 +498,7 @@ impl Plugin for PiePlugin {
             .init_resource::<PieWindowMode>()
             .init_resource::<crate::play_scene::PlayAssetNames>()
             .init_resource::<crate::game_query::GameQueries>()
+            .add_systems(Last, kill_games_on_exit)
             // PIE is an editor-only subsystem; gate it to the editor state so it
             // never ticks in the launcher (`ProjectSelect`). Without this,
             // `reconcile_build_status` resets the shared `BuildStatus` from

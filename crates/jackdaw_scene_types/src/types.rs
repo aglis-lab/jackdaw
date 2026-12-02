@@ -1601,6 +1601,56 @@ pub const NAVMESH_EXCLUDE_TYPE_PATH: &str = "jackdaw_scene_types::types::Navmesh
 #[reflect(Component, Default, @crate::EditorCategory::new("Rendering"))]
 pub struct HiddenInGame;
 
+/// A terrain the game builds itself, shown in the editor from the raw
+/// heightmap it was baked to.
+///
+/// The editor draws the surface so the level can be laid out against it,
+/// frames it and drops entities onto it, and nothing more: it is not
+/// sculpted or painted here, and a running game gets no geometry from it.
+/// For a terrain authored in the editor, use [`Terrain`].
+///
+/// The file is headerless 16-bit little-endian samples, `width` across and
+/// `height` rows, the layout terrain tools call `.r16` or RAW16. Sample
+/// `(0, 0)` sits at this entity's origin, columns run along `+X` and rows
+/// along `+Z`, or along `-Z` with [`RawHeightmap::flip_z`].
+#[derive(Component, Reflect, Clone, Debug, PartialEq)]
+#[reflect(Component, Default, @crate::EditorCategory::new("Terrain"))]
+pub struct RawHeightmap {
+    /// Asset path of the raw 16-bit heightmap.
+    pub path: String,
+    /// Samples per row.
+    pub width: u32,
+    /// Number of rows.
+    pub height: u32,
+    /// World metres between neighbouring samples.
+    pub meters_per_sample: f32,
+    /// World height of a sample value of 0.
+    pub min_height: f32,
+    /// World height of a sample value of 65535.
+    pub max_height: f32,
+    /// Lay rows out along `-Z` rather than `+Z`, for data whose rows run
+    /// south to north in a world where north is `-Z`.
+    pub flip_z: bool,
+    /// Asset path of an image stretched over the whole surface for colour.
+    /// Empty shades the surface by slope and height.
+    pub color_map: String,
+}
+
+impl Default for RawHeightmap {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            width: 0,
+            height: 0,
+            meters_per_sample: 1.0,
+            min_height: 0.0,
+            max_height: 100.0,
+            flip_z: false,
+            color_map: String::new(),
+        }
+    }
+}
+
 /// Reflect type path for [`HiddenInGame`], for the paths that name a
 /// component by its path rather than by its type.
 pub const HIDDEN_IN_GAME_TYPE_PATH: &str = "jackdaw_scene_types::types::HiddenInGame";

@@ -19,6 +19,7 @@ pub mod paint;
 pub mod palette;
 pub mod panel;
 pub mod quantize_ops;
+pub mod raw_heightmap;
 pub mod regions;
 pub mod scatter;
 pub mod scatter_data;
@@ -99,6 +100,7 @@ impl Plugin for TerrainEditorPlugin {
                 jackdaw_terrain::render::ScatterRenderPlugin,
                 jackdaw_terrain::render::DetailRenderPlugin,
                 mesh::plugin,
+                raw_heightmap::plugin,
                 sculpt::plugin,
                 paint::plugin,
                 scatter::plugin,

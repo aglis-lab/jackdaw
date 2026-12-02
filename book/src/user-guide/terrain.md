@@ -217,6 +217,43 @@ band and it takes the steep texture as soon as it is steep. The
 settings live in the terrain's sidecar, so a built game shades
 the ground the way the editor showed it.
 
+## A terrain your game builds itself
+
+If your game generates or bakes its own terrain in code, the
+editor never runs that code, so the viewport shows nothing where
+the ground will be. The `RawHeightmap` component fills that gap:
+it draws a raw heightmap file as a view-only surface, so you can
+lay a level out against it.
+
+Add an empty entity, then add `RawHeightmap` (category Terrain)
+in the Components panel and fill in:
+
+- `path`: asset path of a headerless 16-bit little-endian
+  heightmap (`.r16` / RAW16).
+- `width`, `height`: samples per row and number of rows. The
+  file must be exactly `width * height * 2` bytes; a mismatch is
+  reported in the log and nothing is drawn.
+- `meters_per_sample`: world metres between samples.
+- `min_height`, `max_height`: the world heights a sample of 0
+  and of 65535 stand for.
+- `flip_z`: lay rows out along `-Z` instead of `+Z`, for data
+  whose rows run south to north when north is `-Z`.
+- `color_map`: optional asset path of an image stretched over
+  the whole surface. Left empty, the surface is shaded by slope
+  and height.
+
+Sample `(0, 0)` sits at the entity's origin, so move the entity
+to place the terrain.
+
+What it does: the surface is drawn, clicking it selects the
+entity, double-clicking frames it, and **Snap To Ground**
+(`entity.snap_to_ground`) lands entities on it. What it does not
+do: it cannot be sculpted or painted, it is not your game's
+shader, and a running game gets no geometry from it. Add
+`HiddenInGame` beside it, and keep drawing the terrain from your
+own code. Large heightmaps are drawn at reduced density; height
+queries still read every sample.
+
 ## Common gotchas
 
 - **Erosion result looks wrong.** Iteration count is the

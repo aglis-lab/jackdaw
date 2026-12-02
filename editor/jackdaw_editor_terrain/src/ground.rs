@@ -9,6 +9,7 @@ use jackdaw_api::prelude::*;
 use jackdaw_commands::{CommandGroup, EditorCommand};
 
 use super::TerrainDataStore;
+use crate::raw_heightmap::RawHeightmapSurface;
 use jackdaw_editor_core::commands::{CommandHistory, SetTransform};
 use jackdaw_editor_core::selection::Selection;
 
@@ -34,6 +35,7 @@ pub(crate) fn terrain_height(
     params: In<OperatorParameters>,
     terrains: TerrainSurfaces,
     store: Res<TerrainDataStore>,
+    raw: Query<(&RawHeightmapSurface, &GlobalTransform)>,
     mut commands: Commands,
 ) -> OperatorResult {
     let (Some(x), Some(z)) = (params.as_float("x"), params.as_float("z")) else {
@@ -43,7 +45,7 @@ pub(crate) fn terrain_height(
         return OperatorResult::Cancelled;
     };
     let point = Vec2::new(x as f32, z as f32);
-    let Some(height) = height_under(&terrains, &store, point) else {
+    let Some(height) = ground_under(&terrains, &store, &raw, point) else {
         commands.queue(move |world: &mut World| {
             warn_caller(world, format!("terrain.height: no terrain covers {x}, {z}"));
         });
@@ -171,11 +173,28 @@ fn local_for(world: &World, entity: Entity, point: Vec3) -> Vec3 {
         })
 }
 
-/// [`height_under`] as a cached system, for a caller holding a `World`.
+/// The highest ground under a world-space XZ point: an authored terrain or
+/// a raw heightmap, whichever a falling object would meet first.
+fn ground_under(
+    terrains: &TerrainSurfaces,
+    store: &TerrainDataStore,
+    raw: &Query<(&RawHeightmapSurface, &GlobalTransform)>,
+    point: Vec2,
+) -> Option<f32> {
+    let authored = height_under(terrains, store, point);
+    let baked = crate::raw_heightmap::height_under(raw.iter(), point);
+    match (authored, baked) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// [`ground_under`] as a cached system, for a caller holding a `World`.
 fn ground_height(
     point: In<Vec2>,
     terrains: TerrainSurfaces,
     store: Res<TerrainDataStore>,
+    raw: Query<(&RawHeightmapSurface, &GlobalTransform)>,
 ) -> Option<f32> {
-    height_under(&terrains, &store, *point)
+    ground_under(&terrains, &store, &raw, *point)
 }

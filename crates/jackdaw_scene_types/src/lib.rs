@@ -56,6 +56,7 @@ pub use types::{
     DetailLayer, DetailMesh, DetailPresser, DetailVariety, GltfSource, HIDDEN_IN_GAME_TYPE_PATH,
     HiddenInGame, InstanceMaterialOverrides, LodFade, LodGroup, LodLevel, LodOverride,
     MaterialOverrides, NAVMESH_EXCLUDE_TYPE_PATH, NavmeshExclude, NavmeshIgnored, PrefabBaseline,
+    RawHeightmap,
     PropertyValue, ReflectionProbe, RevolveBrushError, ScatterGroup, ScatterInstance, SceneDerived,
     SceneRootTag, SceneWind, Terrain, TerrainChannel, TerrainChannelElement, TerrainNavmesh,
     TerrainPaletteEntry, TerrainQuantization, Wind,
@@ -137,6 +138,7 @@ impl Plugin for SceneTypesPlugin {
             .register_type::<ShadowFiltering>()
             .register_type::<NavmeshExclude>()
             .register_type::<HiddenInGame>()
+            .register_type::<RawHeightmap>()
             .register_type::<ReflectionProbe>()
             .register_type::<ScatterGroup>()
             .register_type::<ScatterInstance>()
